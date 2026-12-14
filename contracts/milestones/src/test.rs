@@ -588,6 +588,40 @@ fn test_allocate_rejects_over_allocation() {
 }
 
 #[test]
+fn test_release_issue_names_inconsistent_contribution_accounting() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000i128);
+
+    client.create_milestone(&53u64, &sponsor, &token_addr, &1_000i128, &1_000u64);
+    client.allocate(&53u64, &5301u64, &1_000i128);
+
+    // The allocation guard keeps every real release within the contributions,
+    // so shrink the stored remainder directly to model the accounting break.
+    let contract_id = client.address.clone();
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &DataKey::Contribution(53u64, 0u32),
+            &Contribution {
+                sponsor: sponsor.clone(),
+                amount: 1_000i128,
+                remaining: 900i128,
+                timestamp: 0u64,
+            },
+        );
+    });
+
+    let maintainer = Address::generate(&env);
+    let err = client.try_release_issue(&53u64, &5301u64, &vec![&env, (maintainer, 10_000u32)]);
+    assert_eq!(err, Err(Ok(Error::AccountingInconsistent)));
+}
+
+#[test]
 fn test_release_issue_rejects_double_release() {
     let env = Env::default();
     env.mock_all_auths();

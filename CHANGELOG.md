@@ -43,6 +43,10 @@ change, not backfilled later.
   helper with named thresholds and ledger-time derivation (#447, #451).
 
 ### Fixed
+- `milestones::release_issue` now returns the new `AccountingInconsistent`
+  error (code 28) when the release cannot be drawn from the milestone's
+  contribution remainders, instead of leaving the FIFO deduction short and
+  letting a later refund read a remainder nobody can explain (#940).
 - Removed duplicate "Recent Changes" sections from the README; history is
   maintained in this changelog (#452).
 

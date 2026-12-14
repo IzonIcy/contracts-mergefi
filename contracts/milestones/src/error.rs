@@ -54,4 +54,7 @@ pub enum Error {
     /// The token took a fee on transfer so the contract received less than zero
     /// (deflationary / fee-on-transfer token reduced the contract balance).
     DeflationaryTransfer = 27,
+    /// The allocations on a milestone no longer add up to what its
+    /// contributions still hold, so a release cannot be drawn from them.
+    AccountingInconsistent = 28,
 }
