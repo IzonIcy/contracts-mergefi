@@ -2269,6 +2269,18 @@ fn test_withdraw_cap_amount_rounds_to_zero_for_small_balance() {
     assert_eq!(err, Err(Ok(Error::WithdrawCapExceeded)));
 }
 
+// ── get_pool_count / pool_exists (#947) ──────────────────────────────────────
+
+#[test]
+fn test_get_pool_count_starts_at_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+    assert_eq!(client.get_pool_count(), 0u64);
+}
+
+#[test]
+fn test_get_pool_count_increments_with_each_create_pool() {
 // ── get_pool_creator / creator field (#952) ───────────────────────────────────
 
 #[test]
@@ -2295,6 +2307,25 @@ fn test_get_pool_creator_returns_creator_address() {
     let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
     let creator = Address::generate(&env);
 
+    assert_eq!(client.get_pool_count(), 0u64);
+    client.create_pool(&1u64, &creator, &token_addr);
+    assert_eq!(client.get_pool_count(), 1u64);
+    client.create_pool(&2u64, &creator, &token_addr);
+    assert_eq!(client.get_pool_count(), 2u64);
+    client.create_pool(&99u64, &creator, &token_addr);
+    assert_eq!(client.get_pool_count(), 3u64);
+}
+
+#[test]
+fn test_pool_exists_returns_false_before_creation() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+    assert!(!client.pool_exists(&42u64));
+}
+
+#[test]
+fn test_pool_exists_returns_true_after_creation() {
     client.create_pool(&42u64, &creator, &token_addr);
 
     assert_eq!(client.get_pool_creator(&42u64).unwrap(), creator);
@@ -2318,6 +2349,11 @@ fn test_different_pools_store_different_creators() {
     let (_admin, _treasury, client) = setup(&env);
     let token_admin = Address::generate(&env);
     let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&7u64, &creator, &token_addr);
+    assert!(client.pool_exists(&7u64));
+    assert!(!client.pool_exists(&8u64));
     let creator_a = Address::generate(&env);
     let creator_b = Address::generate(&env);
 
