@@ -2486,3 +2486,162 @@ fn test_different_pools_store_different_creators() {
     assert_eq!(client.get_pool_creator(&10u64).unwrap(), creator_a);
     assert_eq!(client.get_pool_creator(&20u64).unwrap(), creator_b);
 }
+
+// ── Issue #977: get_deposit_index returns None for unknown sponsor ────────────
+
+#[test]
+fn test_get_deposit_index_returns_none_for_unknown_sponsor() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+    let sponsor_b = Address::generate(&env);
+
+    asset_client.mint(&sponsor_a, &100_0000000i128);
+    client.deposit(&1u64, &sponsor_a, &token_addr, &100_0000000i128);
+
+    // sponsor_b never deposited — must get Ok(None)
+    assert_eq!(client.get_deposit_index(&1u64, &sponsor_b), None);
+}
+
+#[test]
+fn test_get_deposit_index_returns_some_for_known_sponsor() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+
+    asset_client.mint(&sponsor_a, &100_0000000i128);
+    client.deposit(&2u64, &sponsor_a, &token_addr, &100_0000000i128);
+
+    // sponsor_a is at index 0
+    assert_eq!(client.get_deposit_index(&2u64, &sponsor_a), Some(0u32));
+}
+
+// ── Issue #981: withdraw sets last_withdraw_at to the current ledger timestamp
+
+#[test]
+fn test_withdraw_updates_last_withdraw_at() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_0000000i128);
+    client.deposit(&1u64, &sponsor, &token_addr, &1_000_0000000i128);
+
+    // last_withdraw_at should be 0 before any withdrawal.
+    assert_eq!(client.get_pool(&1u64).last_withdraw_at, 0u64);
+
+    let expected_ts = 99_999u64;
+    env.ledger().set_timestamp(expected_ts);
+
+    let maintainer = Address::generate(&env);
+    client.withdraw(&1u64, &vec![&env, (maintainer, 10_000u32)], &100_0000000i128);
+
+    assert_eq!(client.get_pool(&1u64).last_withdraw_at, expected_ts);
+}
+
+// ── Issue #982: event topics contain correct values for indexer filtering ─────
+
+#[test]
+fn test_pool_created_event_topics() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(MaintenancePoolContract, ());
+    let client = MaintenancePoolContractClient::new(&env, &contract_id);
+    let Actors { admin, oracle, treasury } = Actors::generate(&env);
+    client.initialize(&admin, &oracle, &treasury, &500u32, &None);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000u64);
+    client.create_pool(&7u64, &creator, &token_addr);
+
+    assert_event(
+        &env,
+        &contract_id,
+        PoolCreated {
+            pool_id: 7,
+            sponsor: creator.clone(),
+            token: token_addr.clone(),
+            created_at: 1_000,
+            creator: creator.clone(),
+        },
+    );
+}
+
+#[test]
+fn test_pool_deposited_event_topics() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &500_0000000i128);
+
+    client.deposit(&8u64, &sponsor, &token_addr, &500_0000000i128);
+
+    let contract_id = client.address.clone();
+    assert_event(
+        &env,
+        &contract_id,
+        PoolDeposited {
+            pool_id: 8,
+            sponsor: sponsor.clone(),
+            token: token_addr.clone(),
+            amount: 500_0000000,
+            balance: 500_0000000,
+        },
+    );
+}
+
+#[test]
+fn test_pool_withdrawn_event_topics() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_0000000i128);
+    client.deposit(&9u64, &sponsor, &token_addr, &1_000_0000000i128);
+
+    let maintainer = Address::generate(&env);
+    // 10% fee (1_000 bps from setup) on 100_0000000 → fee = 10_0000000
+    client.withdraw(&9u64, &vec![&env, (maintainer.clone(), 10_000u32)], &100_0000000i128);
+
+    let contract_id = client.address.clone();
+    assert_event(
+        &env,
+        &contract_id,
+        PoolWithdrawn {
+            pool_id: 9,
+            amount: 100_0000000,
+            fee: 10_0000000,
+            treasury: treasury.clone(),
+        },
+    );
+    assert_event(
+        &env,
+        &contract_id,
+        PoolPaidTo {
+            pool_id: 9,
+            recipient: maintainer.clone(),
+            amount: 90_0000000,
+        },
+    );
+}

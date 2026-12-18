@@ -79,6 +79,12 @@ pub enum DataKey {
     Paused,
     Version,
     Pool(u64),
+    // Safety (#958): `Pool(u64)` and `Deposit(u64, u32)` share a u64 pool_id
+    // field but Soroban serialises enum variants by their XDR discriminant
+    // (an integer tag that is unique per variant) before the payload.
+    // `Pool` and `Deposit` have different discriminants, so a key of the form
+    // `Pool(0)` and `Deposit(0, 0)` produce distinct byte sequences and can
+    // never collide in storage.
     Deposit(u64, u32), // (pool_id, deposit_index)
     /// Running count of pools ever created; incremented by `create_pool` (#947).
     PoolCounter,
