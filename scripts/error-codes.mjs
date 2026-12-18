@@ -62,7 +62,8 @@ export const errorMappings = {
     22: "DeadlineInPast",
     23: "InvalidVersion",
     24: "InvalidMaxSponsors",
-    25: "TooManyRecipients"
+    25: "TooManyRecipients",
+    28: "AccountingInconsistent"
   },
 
   // Maintenance-pool contract errors

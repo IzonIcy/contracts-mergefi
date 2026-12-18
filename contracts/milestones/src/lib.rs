@@ -743,6 +743,13 @@ mod contract {
                     .set(&contribution_key, &contribution);
                 extend_ttl(&env, &DataKey::Contribution(milestone_id, i));
             }
+            //: Each allocation is checked against `remaining_budget` when it is
+            //: made and the same gross amount is drawn here, so a leftover means
+            //: the stored contributions no longer add up. Name that instead of
+            //: letting the next refund read a remainder nobody can explain.
+            if to_deduct > 0 {
+                return Err(Error::AccountingInconsistent);
+            }
             extend_instance_ttl(&env);
 
             Ok(())
