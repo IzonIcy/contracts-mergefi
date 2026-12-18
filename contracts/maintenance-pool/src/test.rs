@@ -2486,3 +2486,40 @@ fn test_different_pools_store_different_creators() {
     assert_eq!(client.get_pool_creator(&10u64).unwrap(), creator_a);
     assert_eq!(client.get_pool_creator(&20u64).unwrap(), creator_b);
 }
+
+// ── Issue #977: get_deposit_index returns None for unknown sponsor ────────────
+
+#[test]
+fn test_get_deposit_index_returns_none_for_unknown_sponsor() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+    let sponsor_b = Address::generate(&env);
+
+    asset_client.mint(&sponsor_a, &100_0000000i128);
+    client.deposit(&1u64, &sponsor_a, &token_addr, &100_0000000i128);
+
+    // sponsor_b never deposited — must get Ok(None)
+    assert_eq!(client.get_deposit_index(&1u64, &sponsor_b), None);
+}
+
+#[test]
+fn test_get_deposit_index_returns_some_for_known_sponsor() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+
+    asset_client.mint(&sponsor_a, &100_0000000i128);
+    client.deposit(&2u64, &sponsor_a, &token_addr, &100_0000000i128);
+
+    // sponsor_a is at index 0
+    assert_eq!(client.get_deposit_index(&2u64, &sponsor_a), Some(0u32));
+}
