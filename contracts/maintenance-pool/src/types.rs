@@ -85,4 +85,6 @@ pub enum DataKey {
     /// Per-call withdraw cap in basis points of pool balance (#815). When set,
     /// a single `withdraw` call cannot exceed `balance * cap_bps / 10_000`.
     WithdrawCapBps,
+    /// Whether the pool has been permanently closed via `close_pool` (#953).
+    PoolClosed(u64),
 }
