@@ -2338,7 +2338,7 @@ fn test_set_treasury_updates_fee_recipient() {
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &10_000_000_000i128);
     client.create_milestone(&1u64, &sponsor, &token_addr, &10_000_000_000i128, &1_000u64);
-    client.allocate(&1u64, &101u64, &1_000_0000000i128);
+    client.allocate(&1u64, &101u64, &10_000_000_000i128);
 
     let contributor = Address::generate(&env);
     client.release_issue(
@@ -2699,7 +2699,7 @@ fn test_set_fee_bps_rejects_above_bps_denominator() {
 fn test_set_fee_bps_requires_admin_auth() {
     let env = Env::default();
     env.mock_all_auths();
-    let (_admin, _treasury, client) = setup(&env);
+    let (_admin, _treasury, _client) = setup(&env);
 
     let env2 = Env::default();
     let contract_id2 = env2.register(MilestonesContract, ());

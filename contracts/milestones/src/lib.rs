@@ -713,43 +713,11 @@ mod contract {
             // Refresh the parent milestone's Contribution sub-records so they
             // stay alive as individual issues are released over the milestone's
             // lifetime — release_issue doesn't touch contributions directly but
-            // is called repeatedly on long-lived milestones.
-            //
-            // Deduct the release amount from contributions FIFO (first in, first out)
-            // to track each sponsor's unspent remainder for accurate refunds.
-            let mut to_deduct = amount;
-            for i in 0..milestone.contributor_count {
-                if to_deduct <= 0 {
-                    break;
-                }
-                let contribution_key = DataKey::Contribution(milestone_id, i);
-                let mut contribution: Contribution = env
-                    .storage()
-                    .persistent()
-                    .get(&contribution_key)
-                    .ok_or(Error::MilestoneNotFound)?;
-
-                let deduction = to_deduct.min(contribution.remaining);
-                contribution.remaining = contribution
-                    .remaining
-                    .checked_sub(deduction)
-                    .ok_or(Error::ArithmeticOverflow)?;
-                to_deduct = to_deduct
-                    .checked_sub(deduction)
-                    .ok_or(Error::ArithmeticOverflow)?;
-
-                env.storage()
-                    .persistent()
-                    .set(&contribution_key, &contribution);
-                extend_ttl(&env, &DataKey::Contribution(milestone_id, i));
-            }
-            //: Each allocation is checked against `remaining_budget` when it is
-            //: made and the same gross amount is drawn here, so a leftover means
-            //: the stored contributions no longer add up. Name that instead of
-            //: letting the next refund read a remainder nobody can explain.
-            if to_deduct > 0 {
-                return Err(Error::AccountingInconsistent);
-            }
+            // is called repeatedly on long-lived milestones. The deduction keeps
+            // every sponsor at the same fraction of their own remainder, so the
+            // refund that follows can still read the ledger as the truth about
+            // who the leftover belongs to.
+            deduct_release_from_contributions(&env, milestone_id, &milestone, amount)?;
             extend_instance_ttl(&env);
 
             Ok(())
@@ -776,11 +744,13 @@ mod contract {
                 return Err(Error::MilestoneClosed);
             }
 
-            let refunded_amount = milestone.remaining_budget;
-            if milestone.remaining_budget > 0 {
-                refund_remaining_budget(&env, milestone_id, &milestone)?;
+            let refunded_amount = if milestone.remaining_budget > 0 {
+                let paid = refund_remaining_budget(&env, milestone_id, &milestone)?;
                 milestone.remaining_budget = 0;
-            }
+                paid
+            } else {
+                0
+            };
             milestone.closed = true;
             env.storage().persistent().set(&mkey, &milestone);
             extend_ttl(&env, &mkey);
@@ -983,11 +953,13 @@ mod contract {
                 return Err(Error::DeadlineNotPassed);
             }
 
-            let refunded_amount = milestone.remaining_budget;
-            if milestone.remaining_budget > 0 {
-                refund_remaining_budget(&env, milestone_id, &milestone)?;
+            let refunded_amount = if milestone.remaining_budget > 0 {
+                let paid = refund_remaining_budget(&env, milestone_id, &milestone)?;
                 milestone.remaining_budget = 0;
-            }
+                paid
+            } else {
+                0
+            };
             milestone.closed = true;
             env.storage().persistent().set(&mkey, &milestone);
             extend_ttl(&env, &mkey);
@@ -1295,44 +1267,220 @@ pub use contract::*;
 /// penalized late contributors by refunding them a share of money that had
 /// already been spent by earlier contributors. The FIFO tracking ensures
 /// each sponsor gets back exactly what wasn't spent from their contribution.
+/// Split `total` across `weights` in proportion to each one, awarding the
+/// rounding dust to the largest remainders (ties go to the lower index), so
+/// the shares always add up to `total` exactly.
+fn proportional_shares(
+    env: &Env,
+    total: i128,
+    weights: &Vec<i128>,
+    weight_sum: i128,
+) -> Result<Vec<i128>, Error> {
+    let count = weights.len();
+    let mut shares: Vec<i128> = Vec::new(env);
+    if total <= 0 || weight_sum <= 0 {
+        for _ in 0..count {
+            shares.push_back(0);
+        }
+        return Ok(shares);
+    }
+
+    let mut order: Vec<(u32, i128)> = Vec::new(env);
+    let mut allocated: i128 = 0;
+    for i in 0..count {
+        let numerator = total
+            .checked_mul(weights.get(i).unwrap())
+            .ok_or(Error::ArithmeticOverflow)?;
+        let share = numerator / weight_sum;
+        allocated = allocated
+            .checked_add(share)
+            .ok_or(Error::ArithmeticOverflow)?;
+        shares.push_back(share);
+        order.push_back((i, numerator % weight_sum));
+    }
+
+    //: Insertion sort by remainder descending, lower index first, so the dust
+    //: is deterministic and independent of how the caller ordered anything.
+    //: `contributor_count` is capped by `MAX_SPONSORS_LIMIT`, so this is cheap.
+    for i in 1..count {
+        let mut j = i;
+        while j > 0 {
+            let (prev_index, prev_remainder) = order.get(j - 1).unwrap();
+            let (index, remainder) = order.get(j).unwrap();
+            if prev_remainder > remainder || (prev_remainder == remainder && prev_index < index) {
+                break;
+            }
+            order.set(j - 1, (index, remainder));
+            order.set(j, (prev_index, prev_remainder));
+            j -= 1;
+        }
+    }
+
+    let dust = total
+        .checked_sub(allocated)
+        .ok_or(Error::ArithmeticOverflow)?;
+    if dust >= count as i128 {
+        return Err(Error::AccountingInconsistent);
+    }
+    let dust = u32::try_from(dust).map_err(|_| Error::ArithmeticOverflow)?;
+    for k in 0..dust {
+        let (index, _) = order.get(k).unwrap();
+        let share = shares.get(index).unwrap();
+        shares.set(
+            index,
+            share.checked_add(1).ok_or(Error::ArithmeticOverflow)?,
+        );
+    }
+    Ok(shares)
+}
+
+/// Draw `amount` out of the contributions in proportion to each sponsor's own
+/// unspent remainder, largest remainder for the dust.
+///
+/// FIFO drew the whole slice from the earliest sponsor, which skewed the
+/// ledger: after a 400 release on a 700/300 pool the first sponsor kept 300 and
+/// the second 300, so a later cancel would refund them evenly where the pool
+/// says 70/30. Deducting each sponsor's own share keeps every contribution at
+/// the same fraction of its remainder after every release.
+fn deduct_release_from_contributions(
+    env: &Env,
+    milestone_id: u64,
+    milestone: &Milestone,
+    amount: i128,
+) -> Result<(), Error> {
+    let count = milestone.contributor_count;
+    let mut weights: Vec<i128> = Vec::new(env);
+    let mut total_remaining: i128 = 0;
+    for i in 0..count {
+        let contribution: Contribution = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Contribution(milestone_id, i))
+            .ok_or(Error::MilestoneNotFound)?;
+        weights.push_back(contribution.remaining);
+        total_remaining = total_remaining
+            .checked_add(contribution.remaining)
+            .ok_or(Error::ArithmeticOverflow)?;
+    }
+
+    //: Each allocation is checked against `remaining_budget` when it is made
+    //: and the same gross amount is drawn here, so a short ledger means the
+    //: stored contributions no longer add up. Name that instead of letting the
+    //: next refund read a remainder nobody can explain.
+    if total_remaining < amount {
+        return Err(Error::AccountingInconsistent);
+    }
+
+    let shares = proportional_shares(env, amount, &weights, total_remaining)?;
+    for i in 0..count {
+        let share = shares.get(i).unwrap();
+        if share == 0 {
+            continue;
+        }
+        let key = DataKey::Contribution(milestone_id, i);
+        let mut contribution: Contribution = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::MilestoneNotFound)?;
+        contribution.remaining = contribution
+            .remaining
+            .checked_sub(share)
+            .ok_or(Error::ArithmeticOverflow)?;
+        env.storage().persistent().set(&key, &contribution);
+        extend_ttl(env, &key);
+    }
+    Ok(())
+}
+
+/// Refund the milestone's unallocated budget, returning the amount transferred.
+///
+/// Each sponsor gets the fraction of `remaining_budget` that their own unspent
+/// remainder is of the ledger, with the dust awarded by largest remainder (ties
+/// to the lower contribution index) so the payout adds up to `remaining_budget`
+/// exactly. `MilestoneCancelled.refunded_amount` reports this number, and the
+/// contract holds every milestone's funds in one balance, so paying a unit too
+/// many is paid out of another pool.
+///
+/// The contributions are zeroed: the pool is empty afterwards, and a ledger
+/// that still claimed to hold the money is what let a second refund pay a
+/// sponsor twice.
 fn refund_remaining_budget(
     env: &Env,
     milestone_id: u64,
     milestone: &Milestone,
-) -> Result<(), Error> {
-    let remaining = milestone.remaining_budget;
-    if remaining <= 0 {
-        return Ok(());
+) -> Result<i128, Error> {
+    let budget = milestone.remaining_budget;
+    if budget <= 0 {
+        return Ok(0);
+    }
+
+    let count = milestone.contributor_count;
+    let mut contributions: Vec<Contribution> = Vec::new(env);
+    let mut remaining_weights: Vec<i128> = Vec::new(env);
+    let mut amount_weights: Vec<i128> = Vec::new(env);
+    let mut total_remaining: i128 = 0;
+    for i in 0..count {
+        let contribution: Contribution = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Contribution(milestone_id, i))
+            .ok_or(Error::MilestoneNotFound)?;
+        remaining_weights.push_back(contribution.remaining);
+        amount_weights.push_back(contribution.amount);
+        total_remaining = total_remaining
+            .checked_add(contribution.remaining)
+            .ok_or(Error::ArithmeticOverflow)?;
+        contributions.push_back(contribution);
+    }
+
+    //: The ledger is the truth while it covers the budget. It does not when a
+    //: deallocated slice came back after its release was already deducted:
+    //: that money goes back by the fixed contribution fractions, which never
+    //: change for the life of the milestone.
+    let shares = if total_remaining >= budget {
+        proportional_shares(env, budget, &remaining_weights, total_remaining)?
+    } else {
+        proportional_shares(env, budget, &amount_weights, milestone.total_budget)?
+    };
+
+    //: Check the plan before a token leaves the contract: the event records the
+    //: same number, and a shortfall would otherwise show up as another pool's
+    //: money going out.
+    let mut planned: i128 = 0;
+    for i in 0..count {
+        planned = planned
+            .checked_add(shares.get(i).unwrap())
+            .ok_or(Error::ArithmeticOverflow)?;
+    }
+    if planned != budget {
+        return Err(Error::AccountingInconsistent);
     }
 
     let token_client = token::Client::new(env, &milestone.token);
     let contract_address = env.current_contract_address();
+    let mut paid: i128 = 0;
+    for i in 0..count {
+        let mut contribution = contributions.get(i).unwrap();
+        let share = shares.get(i).unwrap();
+        contribution.remaining = 0;
+        let key = DataKey::Contribution(milestone_id, i);
+        env.storage().persistent().set(&key, &contribution);
+        extend_ttl(env, &key);
 
-    // Refund each contributor their actual unspent remainder
-    for i in 0..milestone.contributor_count {
-        let contribution_key = DataKey::Contribution(milestone_id, i);
-        let contribution: Contribution = env
-            .storage()
-            .persistent()
-            .get(&contribution_key)
-            .ok_or(Error::MilestoneNotFound)?;
-
-        if contribution.remaining > 0 {
-            token_client.transfer(
-                &contract_address,
-                &contribution.sponsor,
-                &contribution.remaining,
-            );
+        if share > 0 {
+            token_client.transfer(&contract_address, &contribution.sponsor, &share);
             MilestoneRefundPaid {
                 milestone_id,
-                sponsor: contribution.sponsor,
-                amount: contribution.remaining,
+                sponsor: contribution.sponsor.clone(),
+                amount: share,
             }
             .publish(env);
+            paid = paid.checked_add(share).ok_or(Error::ArithmeticOverflow)?;
         }
     }
 
-    Ok(())
+    Ok(paid)
 }
 
 fn require_admin(env: &Env) -> Result<Address, Error> {
