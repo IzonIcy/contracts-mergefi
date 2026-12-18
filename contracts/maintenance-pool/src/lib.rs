@@ -430,6 +430,13 @@ mod contract {
                         amount: share,
                     }
                     .publish(&env);
+                } else {
+                    PoolRecipientSkipped {
+                        pool_id,
+                        recipient,
+                        total_amount: amount,
+                    }
+                    .publish(&env);
                 }
             }
 
@@ -1060,7 +1067,8 @@ pub mod events {
     pub use crate::contract::{
         AdminChanged, AdminRecovered, ContractInitialized, ContractPaused, ContractUnpaused,
         ContractUpgraded, DepositReclaimed, FeeBpsChanged, OracleChanged, PoolCreated,
-        PoolDeposited, PoolKeptAlive, PoolPaidTo, PoolSwept, PoolWithdrawn, TreasuryChanged,
+        PoolDeposited, PoolKeptAlive, PoolPaidTo, PoolRecipientSkipped, PoolSwept, PoolWithdrawn,
+        TreasuryChanged,
     };
 }
 
