@@ -2268,3 +2268,132 @@ fn test_withdraw_cap_amount_rounds_to_zero_for_small_balance() {
     let err = client.try_withdraw(&967u64, &recipients, &1i128);
     assert_eq!(err, Err(Ok(Error::WithdrawCapExceeded)));
 }
+
+// ── close_pool tests (#953) ───────────────────────────────────────────────────
+
+#[test]
+fn test_close_pool_blocks_deposit_and_withdraw() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_000i128);
+
+    client.create_pool(&1u64, &sponsor, &token_addr);
+    client.deposit(&1u64, &sponsor, &token_addr, &100_000i128);
+
+    // Close the pool.
+    client.close_pool(&1u64);
+    assert!(client.is_pool_closed_view(&1u64));
+
+    // Deposit must be rejected.
+    asset_client.mint(&sponsor, &1_000i128);
+    assert_eq!(
+        client.try_deposit(&1u64, &sponsor, &token_addr, &1_000i128),
+        Err(Ok(Error::PoolClosed)),
+    );
+
+    // Withdraw (oracle draw) must be rejected.
+    let recipient = Address::generate(&env);
+    let recipients = vec![&env, (recipient, 10_000u32)];
+    assert_eq!(
+        client.try_withdraw(&1u64, &recipients, &1_000i128),
+        Err(Ok(Error::PoolClosed)),
+    );
+}
+
+#[test]
+fn test_close_pool_still_allows_reclaim_after_inactivity() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &500_000i128);
+
+    client.create_pool(&2u64, &sponsor, &token_addr);
+    client.deposit(&2u64, &sponsor, &token_addr, &500_000i128);
+    client.close_pool(&2u64);
+
+    // Advance past the inactivity window.
+    env.ledger().with_mut(|l| {
+        l.timestamp = l.timestamp + INACTIVITY_WINDOW + 1;
+    });
+
+    // reclaim_deposit should still succeed on a closed pool.
+    client.reclaim_deposit(&2u64, &0u32, &sponsor);
+    assert_eq!(client.get_pool(&2u64).balance, 0);
+}
+
+#[test]
+fn test_close_pool_rejects_double_close() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+
+    client.create_pool(&3u64, &sponsor, &token_addr);
+    client.close_pool(&3u64);
+
+    assert_eq!(
+        client.try_close_pool(&3u64),
+        Err(Ok(Error::PoolAlreadyClosed)),
+    );
+}
+
+#[test]
+fn test_close_pool_rejects_nonexistent_pool() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    assert_eq!(
+        client.try_close_pool(&999u64),
+        Err(Ok(Error::PoolNotFound)),
+    );
+}
+
+#[test]
+fn test_close_pool_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+
+    client.create_pool(&4u64, &sponsor, &token_addr);
+    client.close_pool(&4u64);
+
+    assert_event(
+        &env,
+        &client.address,
+        PoolClosedEvent {
+            pool_id: 4u64,
+            admin,
+        },
+    );
+}
+
+#[test]
+fn test_is_pool_closed_view_returns_false_before_close() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+
+    client.create_pool(&5u64, &sponsor, &token_addr);
+    assert!(!client.is_pool_closed_view(&5u64));
+}

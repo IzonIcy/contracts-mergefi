@@ -185,6 +185,9 @@ mod contract {
             if is_paused(&env) {
                 return Err(Error::ContractPaused);
             }
+            if is_pool_closed(&env, pool_id) {
+                return Err(Error::PoolClosed);
+            }
 
             sponsor.require_auth();
 
@@ -735,6 +738,43 @@ mod contract {
             is_paused(&env)
         }
 
+        /// Permanently close a maintenance pool. Admin-only.
+        ///
+        /// A closed pool:
+        /// - Rejects new `deposit` calls with `Error::PoolClosed`.
+        /// - Rejects new `withdraw` calls (oracle draws) with `Error::PoolClosed`.
+        /// - Still allows `reclaim_deposit` so sponsors can recover their funds
+        ///   after the inactivity window.
+        ///
+        /// Closing is permanent — there is no `reopen_pool` function. If the
+        /// pool needs to be active again, create a new one. Emits `PoolClosedEvent`.
+        pub fn close_pool(env: Env, pool_id: u64) -> Result<(), Error> {
+            let admin = require_admin(&env)?;
+            admin.require_auth();
+
+            // Verify the pool exists.
+            if !env.storage().persistent().has(&DataKey::Pool(pool_id)) {
+                return Err(Error::PoolNotFound);
+            }
+
+            if is_pool_closed(&env, pool_id) {
+                return Err(Error::PoolAlreadyClosed);
+            }
+
+            env.storage()
+                .persistent()
+                .set(&DataKey::PoolClosed(pool_id), &true);
+
+            extend_instance_ttl(&env);
+            PoolClosedEvent { pool_id, admin }.publish(&env);
+            Ok(())
+        }
+
+        /// Returns whether the pool has been permanently closed via `close_pool`.
+        pub fn is_pool_closed_view(env: Env, pool_id: u64) -> bool {
+            is_pool_closed(&env, pool_id)
+        }
+
         /// Upgrade the contract's wasm code. Requires admin authorization.
         /// Does not advance the stored version; call `migrate` after this.
         /// See docs/upgrade-storage-migration-design.md.
@@ -1102,6 +1142,13 @@ fn is_paused(env: &Env) -> bool {
     env.storage()
         .instance()
         .get(&DataKey::Paused)
+        .unwrap_or(false)
+}
+
+fn is_pool_closed(env: &Env, pool_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PoolClosed(pool_id))
         .unwrap_or(false)
 }
 

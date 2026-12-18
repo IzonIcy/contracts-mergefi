@@ -179,3 +179,16 @@ pub struct ContractUpgraded {
     pub wasm_hash: BytesN<32>,
     pub version: u32,
 }
+
+// ============================================================================
+// Pool Close Event (#953)
+// ============================================================================
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PoolClosedEvent {
+    #[topic]
+    pub pool_id: u64,
+    #[topic]
+    pub admin: Address,
+}

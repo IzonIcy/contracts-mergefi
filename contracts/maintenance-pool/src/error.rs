@@ -66,4 +66,8 @@ pub enum Error {
     PoolAlreadyExists = 23,
     /// A single `withdraw` call would exceed the per-call withdraw cap (#815).
     WithdrawCapExceeded = 22,
+    /// `close_pool` was called on a pool that is already closed (#953).
+    PoolAlreadyClosed = 24,
+    /// `deposit` or `withdraw` was called on a closed pool (#953).
+    PoolClosed = 25,
 }
