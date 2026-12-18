@@ -2281,6 +2281,25 @@ fn test_get_pool_count_starts_at_zero() {
 
 #[test]
 fn test_get_pool_count_increments_with_each_create_pool() {
+// ── get_pool_creator / creator field (#952) ───────────────────────────────────
+
+#[test]
+fn test_create_pool_stores_creator_in_pool_struct() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&1u64, &creator, &token_addr);
+
+    let pool = client.get_pool(&1u64).unwrap();
+    assert_eq!(pool.creator, creator);
+}
+
+#[test]
+fn test_get_pool_creator_returns_creator_address() {
     let env = Env::default();
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
@@ -2307,6 +2326,24 @@ fn test_pool_exists_returns_false_before_creation() {
 
 #[test]
 fn test_pool_exists_returns_true_after_creation() {
+    client.create_pool(&42u64, &creator, &token_addr);
+
+    assert_eq!(client.get_pool_creator(&42u64).unwrap(), creator);
+}
+
+#[test]
+fn test_get_pool_creator_panics_for_unknown_pool() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+    assert_eq!(
+        client.try_get_pool_creator(&999u64),
+        Err(Ok(Error::PoolNotFound))
+    );
+}
+
+#[test]
+fn test_different_pools_store_different_creators() {
     let env = Env::default();
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
@@ -2317,4 +2354,12 @@ fn test_pool_exists_returns_true_after_creation() {
     client.create_pool(&7u64, &creator, &token_addr);
     assert!(client.pool_exists(&7u64));
     assert!(!client.pool_exists(&8u64));
+    let creator_a = Address::generate(&env);
+    let creator_b = Address::generate(&env);
+
+    client.create_pool(&10u64, &creator_a, &token_addr);
+    client.create_pool(&20u64, &creator_b, &token_addr);
+
+    assert_eq!(client.get_pool_creator(&10u64).unwrap(), creator_a);
+    assert_eq!(client.get_pool_creator(&20u64).unwrap(), creator_b);
 }
