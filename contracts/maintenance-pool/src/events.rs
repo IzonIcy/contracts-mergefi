@@ -100,6 +100,16 @@ pub struct PoolKeptAlive {
     pub pool_id: u64,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PoolRecipientSkipped {
+    #[topic]
+    pub pool_id: u64,
+    #[topic]
+    pub recipient: Address,
+    pub total_amount: i128,
+}
+
 // ============================================================================
 // Admin Events - Pause/Unpause
 // ============================================================================
